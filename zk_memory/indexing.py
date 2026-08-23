@@ -15,6 +15,11 @@ Built-ins:
     silently degrades to rg.
   - ``AutoProvider``    — composite: try LanceDB, fall back to rg on
     ImportError. The default.
+  - ``VectorProvider``  — FAISS vector similarity over an injected
+    ``EmbeddingProvider`` (the ``zk-memory[faiss]`` extra). Needs an
+    embedder, so it is injected (never a backend string).
+  - ``HybridProvider``  — vector + lexical fusion: interleaves both halves'
+    hits vector-first, dedup by note identity. Injected, like vector.
 
 Third parties can plug in their own engine two ways: pass an
 ``IndexProvider`` instance straight to ``Memory(index=...)`` /
@@ -270,6 +275,91 @@ class VectorProvider:
         index = faiss.IndexFlatL2(emb.shape[1])
         index.add(emb)
         self._rows, self._index, self._sig = notes, index, sig
+
+
+class HybridProvider:
+    """Vector semantic recall fused with lexical recall — one ``IndexProvider``.
+
+    Runs a vector half (semantic; needs an injected embedder) and a lexical
+    half (keyword; FTS with rg fallback), then **interleaves** their hits
+    vector-first (round-robin), deduplicating by note identity and
+    truncating to ``limit``. Scores are NOT comparable across engines (L2
+    distance vs BM25 vs term count), so each hit keeps its own engine's
+    ``score`` and gains a ``_via`` marker ("vector" / "lexical") instead of
+    a fused number.
+
+    Like ``VectorProvider``, this needs an embedder, so it is NOT selectable
+    by a backend string — inject it via ``Memory(index=HybridProvider(...))``
+    / ``corpus.search(..., index=...)``. Each half degrades independently:
+    a missing faiss/embedder leaves pure lexical recall and vice versa;
+    both empty -> [].
+    """
+
+    name = "hybrid"
+
+    def __init__(self, vector: IndexProvider | None, lexical: IndexProvider | None = None) -> None:
+        self.vector = vector
+        self.lexical = lexical if lexical is not None else AutoProvider()
+
+    def search(
+        self,
+        root: Path,
+        query: str,
+        *,
+        limit: int = 8,
+        rebuild_index: bool = False,
+    ) -> list[dict[str, Any]]:
+        if not root.is_dir() or limit <= 0:
+            return []
+
+        def _run(provider: IndexProvider | None, via: str) -> list[dict[str, Any]]:
+            if provider is None or not query:
+                return []
+            try:
+                hits = provider.search(root, query, limit=limit, rebuild_index=rebuild_index)
+            except Exception:
+                return []
+            out = []
+            for h in hits or []:
+                if not isinstance(h, dict):
+                    continue
+                h = dict(h)
+                h["_via"] = via
+                out.append(h)
+            return out
+
+        vec_hits = _run(self.vector, "vector")
+        lex_hits = _run(self.lexical, "lexical")
+
+        seen: set[tuple] = set()
+
+        def key(h: dict[str, Any]) -> tuple:
+            for k in ("uuid", "slug", "path"):
+                v = h.get(k)
+                if v:
+                    return (k, str(v))
+            return ("body", hash(h.get("body", "")))
+
+        fused: list[dict[str, Any]] = []
+        i = j = 0
+        while len(fused) < limit and (i < len(vec_hits) or j < len(lex_hits)):
+            if i < len(vec_hits):
+                h = vec_hits[i]
+                i += 1
+                k = key(h)
+                if k not in seen:
+                    seen.add(k)
+                    fused.append(h)
+                    if len(fused) >= limit:
+                        break
+            if j < len(lex_hits) and len(fused) < limit:
+                h = lex_hits[j]
+                j += 1
+                k = key(h)
+                if k not in seen:
+                    seen.add(k)
+                    fused.append(h)
+        return fused
 
 
 # ---------------------------------------------------------------------------
