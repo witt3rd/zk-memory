@@ -105,6 +105,11 @@ zk_memory/
 tests/            # corpus ops, probe, judge (StructuredLLM stubs), retain, indexing, integrate, split, cli
 ```
 
+Install extras (all optional; the core degrades gracefully without them):
+`zk-memory[lancedb]` full-text recall · `zk-memory[faiss]` vector recall
+(embedder is caller-supplied) · `zk-memory[cli-llm]` LLM-backed CLI commands ·
+`zk-memory[test]` pytest. Combine as `zk-memory[lancedb,faiss]`.
+
 ## Concepts
 
 ### Two entry points
