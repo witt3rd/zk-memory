@@ -21,6 +21,9 @@ from pathlib import Path
 
 from zk_memory import list_notes, merge, read, search, tend, write
 from zk_memory.corpus import TEND_ACTIONS
+from zk_memory.ingest import accept, next_unit, set_spine, skip, start, status as ingest_status_fn
+import json as _json
+import sys as _sys
 
 
 def _resolve_root(args) -> Path:
@@ -303,7 +306,174 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("list", help="List every note in the corpus.")
     p.set_defaults(func=_cmd_list)
 
+    ing = sub.add_parser("ingest", help="Agent-driven source study (library never authors prose).")
+    ing_sub = ing.add_subparsers(dest="ingest_cmd", required=True)
+
+    p = ing_sub.add_parser("start", help="Inventory a source tree into per-doc state.")
+    p.add_argument("--from", dest="source_dir", required=True, help="Directory of .md sources.")
+    p.add_argument("--glob", default="**/*.md")
+    p.add_argument("--exclude", action="append", default=[], help="Skip relative paths containing this string.")
+    p.add_argument("--max-chars", type=int, default=12000)
+    p.add_argument("--source", default=None, help="Host/agent attribution.")
+    p.set_defaults(func=_cmd_ingest_start)
+
+    p = ing_sub.add_parser("next", help="Surface the next reading window for the agent.")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--limit", type=int, default=5, help="How many live-web hits to show.")
+    p.set_defaults(func=_cmd_ingest_next)
+
+    p = ing_sub.add_parser("run", help="Mechanical catch-up; stop at the next unit that needs the agent.")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--limit", type=int, default=5)
+    p.set_defaults(func=_cmd_ingest_next)
+
+    p = ing_sub.add_parser("accept", help="Place the agent's thought (write or merge).")
+    p.add_argument("--doc", required=True)
+    p.add_argument("--unit", required=True)
+    p.add_argument("--title", required=True)
+    p.add_argument("--body", required=True, help="The thought in the agent's words. '-' reads stdin.")
+    p.add_argument("--kind", default="concept", choices=["concept", "entity_update", "decision"])
+    p.add_argument("--slug", default=None)
+    p.add_argument("--merge", default=None, help="Existing note uuid/slug to append into.")
+    p.add_argument("--keep", action="store_true", help="Keep this window open for another thought.")
+    p.add_argument("--source", default=None)
+    p.set_defaults(func=_cmd_ingest_accept)
+
+    p = ing_sub.add_parser("skip", help="This window holds no thought.")
+    p.add_argument("--doc", required=True)
+    p.add_argument("--unit", required=True)
+    p.add_argument("--reason", default="")
+    p.set_defaults(func=_cmd_ingest_skip)
+
+    p = ing_sub.add_parser("status", help="Check-in: per-doc cursors and counts.")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=_cmd_ingest_status)
+
+    p = ing_sub.add_parser("spine", help="Set this document's claim (agent voice).")
+    p.add_argument("--doc", required=True)
+    p.add_argument("--claim", default="")
+    p.add_argument("--skip", action="append", default=None, help="Section the agent will not zettel.")
+    p.set_defaults(func=_cmd_ingest_spine)
+
     return parser
+
+
+def _cmd_ingest_start(args) -> int:
+    result = start(
+        _resolve_root(args),
+        Path(args.source_dir),
+        glob=args.glob,
+        exclude=tuple(args.exclude or ()),
+        max_chars=args.max_chars,
+        source=args.source,
+    )
+    if not result.get("ok"):
+        print(f"error: {result.get('err')}")
+        return 1
+    print(f"ingest start: {result['n_docs']} document(s)")
+    for d in result.get("docs") or []:
+        print(f"  {d['id']}  {d['path']}  {d['units']} units  [{d['status']}]")
+    return 0
+
+
+def _cmd_ingest_next(args) -> int:
+    result = next_unit(_resolve_root(args), limit=args.limit)
+    if args.json:
+        print(_json.dumps(result, indent=2))
+        return 0 if result.get("ok") else 1
+    if not result.get("ok"):
+        print(f"error: {result.get('err')}")
+        return 1
+    if result.get("done"):
+        print("ingest: done — no pending units")
+        return 0
+    print(f"doc  {result['doc']}  ({result['path']})")
+    print(f"unit {result['unit']}  [{result['index']+1}/{result['n_units']}]  {result.get('heading') or ''}")
+    claim = (result.get("spine") or {}).get("claim") or ""
+    if claim:
+        print(f"claim {claim}")
+    captured = result.get("captured") or []
+    if captured:
+        print("captured from this document:")
+        for c in captured:
+            print(f"  - {c.get('title')}  [{c.get('uuid','')}]")
+    hits = result.get("hits") or []
+    if hits:
+        print("live web hits (pass --merge UUID to fold into one):")
+        for h in hits:
+            print(f"  - {h.get('title')}  [{h.get('uuid') or h.get('slug')}]")
+    print()
+    print(result.get("text") or "")
+    print()
+    print("then: zk-memory ingest accept --doc ... --unit ... --title ... --body ...")
+    print("  or: zk-memory ingest skip --doc ... --unit ... --reason ...")
+    return 0
+
+
+def _cmd_ingest_accept(args) -> int:
+    body = args.body
+    if body == "-":
+        body = _sys.stdin.read()
+    result = accept(
+        _resolve_root(args),
+        doc_id=args.doc,
+        unit_id=args.unit,
+        title=args.title,
+        body=body,
+        kind=args.kind,
+        slug=args.slug,
+        merge=args.merge,
+        source=args.source,
+        keep=args.keep,
+    )
+    if not result.get("ok"):
+        print(f"error: {result.get('err')}")
+        return 1
+    print(f"ingest {result['action']}: {result.get('path','')}  uuid={result.get('uuid','')}")
+    return 0
+
+
+def _cmd_ingest_skip(args) -> int:
+    result = skip(_resolve_root(args), doc_id=args.doc, unit_id=args.unit, reason=args.reason)
+    if not result.get("ok"):
+        print(f"error: {result.get('err')}")
+        return 1
+    print(f"ingest skip: {result['doc']} {result['unit']}")
+    return 0
+
+
+def _cmd_ingest_status(args) -> int:
+    result = ingest_status_fn(_resolve_root(args))
+    if args.json:
+        print(_json.dumps(result, indent=2))
+        return 0 if result.get("ok") else 1
+    if not result.get("ok"):
+        print(f"error: {result.get('err')}")
+        return 1
+    print(
+        f"ingest {result['n_docs']} docs  "
+        f"pending={result['n_pending']} done={result['n_done']} "
+        f"skipped={result['n_skipped']} notes={result['n_notes']}"
+    )
+    age = result.get("last_age_s")
+    if age is not None:
+        print(f"last event {int(age)}s ago: {(result.get('last') or {}).get('event')}")
+    for d in result.get("docs") or []:
+        print(
+            f"  {d['id']}  {d['pending']}/{d['n_units']} pending  "
+            f"captured={d['n_captured']}  [{d['status']}]"
+        )
+    return 0
+
+
+def _cmd_ingest_spine(args) -> int:
+    result = set_spine(_resolve_root(args), args.doc, claim=args.claim, skip=args.skip)
+    if not result.get("ok"):
+        print(f"error: {result.get('err')}")
+        return 1
+    print(f"ingest spine: {result['doc']}")
+    return 0
+
 
 
 def main(argv=None) -> int:

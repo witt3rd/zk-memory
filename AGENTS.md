@@ -29,7 +29,7 @@ here.
 Three phases. Every feature maps to one (or is not a memory feature):
 
 1. **Write** — decide what to persist. Selection, compression, update.
-   Here: `retain_turn` / `integrate` / the distill+merge judges.
+   Here: `retain_turn` / `integrate` / `ingest` (agent-voiced study of sources).
    Good write is selective, accurate, merge-aware, noise-resistant.
 2. **Manage** — keep the store truthful over time. Belief revision,
    eviction, consolidation, conflict resolution.
@@ -99,10 +99,11 @@ zk_memory/
   split.py        # the de-merge spine: decide_split_fragments + split_note (Z12)
   judge.py        # StructuredLLM protocol + distill/merge/split prompts & schemas
   probe.py        # trace(event, root, **fields) -> <root>/.zk/trace.jsonl
-  sidecar.py      # the .zk/ sidecar paths (lock, index/, trace.jsonl) — single source of truth
-  cli/            # thin CLI: search / read / write / merge / tend (check/repair/mint/robustify) / list / retain / integrate / split / tend-writes / split-candidates
+  sidecar.py      # the .zk/ sidecar paths (lock, index/, trace.jsonl, ingest/) — single source of truth
+  ingest.py       # agent-driven source study: start/next/accept/skip/status (never authors prose)
+  cli/            # thin CLI: search / read / write / merge / tend / list / retain / integrate / split / tend-writes / split-candidates / ingest
   cli/llm.py      # CLI StructuredLLM over an OpenAI-compatible chat endpoint (optional httpx)
-tests/            # corpus ops, probe, judge (StructuredLLM stubs), retain, indexing, integrate, split, cli
+tests/            # corpus ops, probe, judge (StructuredLLM stubs), retain, indexing, integrate, split, ingest, cli
 ```
 
 Install extras (all optional; the core degrades gracefully without them):
@@ -232,6 +233,28 @@ the **original biography retired to `.archive/`** (reversible, never deleted).
   note that already has a parent/child relation with the candidate, so a
   split artifact isn't folded back into its own biography.
 
+### Ingest — agent-driven source study (Z13)
+
+Converting a large `.md` tree is studying, not import. There is **no
+purely mechanical conversion**, even with a supplied LLM. The notes
+belong to the agent (or being) who writes them.
+
+```
+ingest start --from DIR   # inventory; per-doc state under <root>/.zk/ingest/
+ingest next               # surface one heading-aware window, then stop
+ingest accept …           # agent's prose → write or --merge
+ingest skip …             # this window holds no thought
+ingest status [--json]    # check-in (pending/done/notes/last-event age)
+```
+
+`next` shows: spine (headings mechanical; claim is the agent's), heading
+path, section text, `captured[]` from this document, live-web hits.
+`accept` is the only write. `--keep` leaves the window open for another
+thought. The library never drafts a body.
+
+A window is a reading unit, not a note. Process one document in reading
+order so later sections see notes this document just wrote.
+
 ## Mechanisms
 
 - **Corpus discipline.** Flat `YYYYMMDD-slug.md`; uuid minted via `linlink`
@@ -244,7 +267,8 @@ the **original biography retired to `.archive/`** (reversible, never deleted).
 - **State footprint — one `.zk/` sidecar inside the corpus.** Everything the
   library plants (beside the notes) lives under `<root>/.zk/`, never beside
   it in the parent: the merge lock (`.zk/lock`), the LanceDB FTS index
-  (`.zk/index/`), and the diagnostic trace (`.zk/trace.jsonl`). Retired notes
+  (`.zk/index/`), the diagnostic trace (`.zk/trace.jsonl`), and ingest
+  job state (`.zk/ingest/`). Retired notes
   go to `<root>/.archive/` (reversible, never deleted). So "adopt = point at
   the corpus dir" is self-contained — nothing leaks into the parent
   directory. See `zk_memory/sidecar.py` (single source of path truth).
