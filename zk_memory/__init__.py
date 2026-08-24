@@ -39,6 +39,13 @@ from zk_memory.corpus import (
 from zk_memory.integrate import decide_merge_target, integrate
 from zk_memory.split import decide_split_fragments, split_note
 from zk_memory.tend import split_candidates
+from zk_memory.ingest import (
+    accept as ingest_accept,
+    next_unit as ingest_next,
+    skip as ingest_skip,
+    start as ingest_start,
+    status as ingest_status,
+)
 from zk_memory.indexing import (
     AutoProvider,
     EmbeddingProvider,
@@ -67,6 +74,12 @@ __all__ = [
     "decide_split_fragments",
     "split_note",
     "split_candidates",
+    # agent-study ingest (never authors prose)
+    "ingest_start",
+    "ingest_next",
+    "ingest_accept",
+    "ingest_skip",
+    "ingest_status",
     # index-provider abstraction
     "AutoProvider",
     "EmbeddingProvider",

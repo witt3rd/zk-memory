@@ -144,6 +144,19 @@ about). A split judge must be at least as conservative as the merge judge.
 recall; the loss of detail when a note grows (the split preserves detail in children, only the
 parent summarizes); never being able to recover atomicity once merging has overgrown a note.
 
+## Z13 — Ingest never authors the thought
+
+Converting a large markdown corpus is *studying*, not import. There is no purely
+mechanical conversion — even with a supplied LLM. The notes belong to the agent
+(or being) who writes them. The library inventories sources, cuts heading-aware
+reading windows, holds a per-document cursor, shows live-web hits, cites, writes
+or merges, and reports status. The agent supplies the substance in its voice and
+decides merge-or-create. A batch paraphraser is a collection with extra steps.
+
+**Prevents:** a fluent dump laundered as "own words"; a zk that retrieves a
+summarizer instead of a thinker's belief; unattended ingest silently writing
+nothing anyone would stand behind.
+
 ---
 
 *Authored 2026-08-17 as part of the split from hermes-zk-memory into a host-agnostic library plus thin Hermes adapter (same shape as the prospecta / hermes-prospecta split).*

@@ -14,6 +14,14 @@ from typing import Any, Optional
 
 from zk_memory import corpus
 from zk_memory import probe
+from zk_memory.ingest import (
+    accept as _ingest_accept,
+    next_unit as _ingest_next,
+    set_spine as _ingest_spine,
+    skip as _ingest_skip,
+    start as _ingest_start,
+    status as _ingest_status,
+)
 from zk_memory.indexing import IndexProvider, get_provider
 from zk_memory.integrate import integrate as _integrate
 from zk_memory.judge import StructuredLLM
@@ -269,3 +277,29 @@ class Memory:
             self._root, ref=ref, llm=self._llm, source=source,
             tracer=self._tracer, max_fragments=max_fragments,
         )
+
+    # ------------------------------------------------------------------
+    # Ingest — agent-driven source study (library never authors prose)
+    # ------------------------------------------------------------------
+
+    def ingest_start(self, source_dir, **kw) -> dict[str, Any]:
+        if "source" not in kw:
+            kw["source"] = self._source
+        return _ingest_start(self._root, source_dir, **kw)
+
+    def ingest_next(self, *, limit: int = 5) -> dict[str, Any]:
+        return _ingest_next(self._root, index=self._index, limit=limit)
+
+    def ingest_accept(self, **kw) -> dict[str, Any]:
+        if kw.get("source") is None:
+            kw["source"] = self._source
+        return _ingest_accept(self._root, **kw)
+
+    def ingest_skip(self, **kw) -> dict[str, Any]:
+        return _ingest_skip(self._root, **kw)
+
+    def ingest_status(self) -> dict[str, Any]:
+        return _ingest_status(self._root)
+
+    def ingest_spine(self, doc_id: str, **kw) -> dict[str, Any]:
+        return _ingest_spine(self._root, doc_id, **kw)

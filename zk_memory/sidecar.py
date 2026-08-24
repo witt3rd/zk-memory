@@ -13,6 +13,7 @@ Footprint:
         lock             # merge flock
         index/           # LanceDB FTS (derived, rebuildable)
         trace.jsonl       # diagnostic trace
+        ingest/          # agent-study job (per-doc cursors; never authors prose)
       .archive/           # retired notes (reversible, never deleted)
 
 This module is the single source of truth for sidecar paths, so no other
@@ -27,6 +28,7 @@ SIDECAR_DIRNAME = ".zk"
 LOCK_FILENAME = "lock"
 INDEX_DIRNAME = "index"
 TRACE_FILENAME = "trace.jsonl"
+INGEST_DIRNAME = "ingest"
 
 
 def sidecar_dir(root: Path) -> Path:
@@ -44,3 +46,23 @@ def index_dir(root: Path) -> Path:
 
 def trace_path(root: Path) -> Path:
     return sidecar_dir(root) / TRACE_FILENAME
+
+
+def ingest_dir(root: Path) -> Path:
+    return sidecar_dir(root) / INGEST_DIRNAME
+
+
+def ingest_job_path(root: Path) -> Path:
+    return ingest_dir(root) / "job.json"
+
+
+def ingest_docs_dir(root: Path) -> Path:
+    return ingest_dir(root) / "docs"
+
+
+def ingest_progress_path(root: Path) -> Path:
+    return ingest_dir(root) / "progress.jsonl"
+
+
+def ingest_lock_path(root: Path) -> Path:
+    return ingest_dir(root) / "lock"
