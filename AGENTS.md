@@ -109,7 +109,8 @@ tests/            # corpus ops, probe, judge (StructuredLLM stubs), retain, inde
 Install extras (all optional; the core degrades gracefully without them):
 `zk-memory[lancedb]` full-text recall · `zk-memory[faiss]` vector recall
 (embedder is caller-supplied) · `zk-memory[cli-llm]` LLM-backed CLI commands ·
-`zk-memory[test]` pytest. Combine as `zk-memory[lancedb,faiss]`.
+`zk-memory[test]` pytest · `zk-memory[markitdown]` convert PDF/DOCX/HTML/… to
+markdown before ingest. Combine as `zk-memory[lancedb,faiss]`.
 
 ## Concepts
 
@@ -235,9 +236,12 @@ the **original biography retired to `.archive/`** (reversible, never deleted).
 
 ### Ingest — agent-driven source study (Z13)
 
-Converting a large `.md` tree is studying, not import. There is **no
+Converting a large source tree is studying, not import. There is **no
 purely mechanical conversion**, even with a supplied LLM. The notes
-belong to the agent (or being) who writes them.
+belong to the agent (or being) who writes them. Non-markdown files
+(PDF, DOCX, HTML, …) are first converted to markdown via markitdown
+(`zk-memory[markitdown]`) and cached under `.zk/ingest/converted/`;
+the agent still studies the markdown and writes the thought.
 
 ```
 ingest start --from DIR   # inventory; per-doc state under <root>/.zk/ingest/

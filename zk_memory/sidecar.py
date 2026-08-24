@@ -14,6 +14,7 @@ Footprint:
         index/           # LanceDB FTS (derived, rebuildable)
         trace.jsonl       # diagnostic trace
         ingest/          # agent-study job (per-doc cursors; never authors prose)
+          converted/     # markitdown cache (derived .md; rebuildable)
       .archive/           # retired notes (reversible, never deleted)
 
 This module is the single source of truth for sidecar paths, so no other
@@ -66,3 +67,7 @@ def ingest_progress_path(root: Path) -> Path:
 
 def ingest_lock_path(root: Path) -> Path:
     return ingest_dir(root) / "lock"
+
+
+def ingest_converted_dir(root: Path) -> Path:
+    return ingest_dir(root) / "converted"
