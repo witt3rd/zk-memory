@@ -187,3 +187,54 @@ def test_cli_ingest_roundtrip(tmp_path, capsys):
     ])
     assert rc == 0
     assert cli.main(["--root", str(root), "ingest", "status"]) == 0
+
+
+def test_html_converts_then_studies(tmp_path, monkeypatch):
+    calls = {"n": 0}
+
+    def fake_convert(path):
+        calls["n"] += 1
+        return "# Converted\n\nfrom html about reward.\n"
+
+    monkeypatch.setattr("zk_memory.ingest.convert_to_markdown", fake_convert)
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "paper.html").write_text("<h1>x</h1>", encoding="utf-8")
+    root = tmp_path / "zk"
+    started = start(root, src)
+    assert started["ok"] and started["n_docs"] == 1
+    assert started["docs"][0]["status"] != "error"
+    nxt = next_unit(root)
+    assert "reward" in nxt["text"]
+    assert (root / ".zk" / "ingest" / "converted" / f"{started['docs'][0]['id']}.md").is_file()
+    start(root, src)
+    assert calls["n"] == 1
+
+
+def test_missing_markitdown_errors_convertible_not_md(tmp_path, monkeypatch):
+    def boom(path):
+        raise RuntimeError("markitdown not installed — pip install 'zk-memory[markitdown]'")
+
+    monkeypatch.setattr("zk_memory.ingest.convert_to_markdown", boom)
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "paper.pdf").write_bytes(b"%PDF-fake")
+    (src / "note.md").write_text("# Ok\n\nmd still works\n")
+    root = tmp_path / "zk"
+    started = start(root, src)
+    assert started["n_docs"] == 2
+    by_id = {d["id"]: d for d in started["docs"]}
+    assert any(d["status"] == "error" for d in started["docs"])
+    nxt = next_unit(root)
+    assert nxt["ok"] and not nxt["done"]
+    assert "md still works" in nxt["text"]
+
+
+def test_unknown_suffix_skipped(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "blob.bin").write_bytes(b"\x00\x01")
+    root = tmp_path / "zk"
+    started = start(root, src)
+    assert started["n_docs"] == 0
+

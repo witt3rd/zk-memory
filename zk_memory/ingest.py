@@ -29,6 +29,7 @@ from typing import Any, Optional
 
 from zk_memory import corpus
 from zk_memory.sidecar import (
+    ingest_converted_dir,
     ingest_dir,
     ingest_docs_dir,
     ingest_job_path,
@@ -40,10 +41,89 @@ KINDS = ("concept", "entity_update", "decision")
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.M)
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 DEFAULT_MAX_CHARS = 12_000
+DEFAULT_GLOB = "**/*"
+NATIVE_SUFFIXES = {".md", ".markdown"}
+CONVERTIBLE_SUFFIXES = {
+    ".pdf", ".docx", ".doc", ".pptx", ".ppt", ".xlsx", ".xls",
+    ".html", ".htm", ".epub", ".csv", ".json", ".xml", ".txt",
+    ".rst", ".ipynb", ".msg", ".rtf",
+}
 
 
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _is_native(path: Path) -> bool:
+    return path.suffix.lower() in NATIVE_SUFFIXES
+
+
+def _is_source(path: Path) -> bool:
+    suf = path.suffix.lower()
+    return suf in NATIVE_SUFFIXES or suf in CONVERTIBLE_SUFFIXES
+
+
+def convert_to_markdown(path: Path) -> str:
+    """Source file → markdown. Native .md is read through; anything else
+    goes through markitdown (optional extra). Never authors a zettel."""
+    if _is_native(path):
+        return path.read_text(encoding="utf-8", errors="replace")
+    try:
+        from markitdown import MarkItDown
+    except ImportError as e:
+        raise RuntimeError(
+            "markitdown not installed — pip install 'zk-memory[markitdown]'"
+        ) from e
+    result = MarkItDown().convert_local(str(path))
+    text = getattr(result, "text_content", None) or ""
+    if not str(text).strip():
+        raise RuntimeError(f"markitdown produced empty markdown: {path}")
+    return str(text)
+
+
+def _converted_path(root: Path, doc_id: str) -> Path:
+    return ingest_converted_dir(root) / f"{doc_id}.md"
+
+
+def _study_text(root: Path, doc: dict[str, Any]) -> str:
+    """Markdown the agent studies: native file or sidecar cache."""
+    if doc.get("native", True):
+        path = Path(doc.get("abs") or "")
+        if not path.is_file():
+            return ""
+        return path.read_text(encoding="utf-8", errors="replace")
+    conv = Path(doc["converted"]) if doc.get("converted") else _converted_path(root, doc["id"])
+    if conv.is_file():
+        return conv.read_text(encoding="utf-8", errors="replace")
+    src = Path(doc.get("abs") or "")
+    if not src.is_file():
+        return ""
+    text = convert_to_markdown(src)
+    conv.parent.mkdir(parents=True, exist_ok=True)
+    conv.write_text(text, encoding="utf-8")
+    return text
+
+
+def _ensure_markdown(root: Path, path: Path, doc_id: str) -> tuple[str, bool, Optional[str], Optional[str]]:
+    """Return (markdown, native, converted_path_or_None, error)."""
+    if _is_native(path):
+        return path.read_text(encoding="utf-8", errors="replace"), True, None, None
+    dest = _converted_path(root, doc_id)
+    try:
+        text = convert_to_markdown(path)
+    except Exception as e:
+        return "", False, str(dest), str(e)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(text, encoding="utf-8")
+    return text, False, str(dest), None
 
 
 def _doc_id(rel: str) -> str:
@@ -185,7 +265,7 @@ def _iter_sources(source_dir: Path, glob: str, exclude: tuple[str, ...], dest: P
     src_r = source_dir.resolve()
     out: list[Path] = []
     for p in sorted(src_r.glob(glob)):
-        if not p.is_file() or p.suffix.lower() != ".md":
+        if not p.is_file() or not _is_source(p):
             continue
         if any(part.startswith(".") for part in p.parts):
             continue
@@ -235,15 +315,34 @@ def _load_job(root: Path) -> Optional[dict[str, Any]]:
     return _read_json(ingest_job_path(root))
 
 
-def _build_doc(path: Path, source_dir: Path, *, max_chars: int) -> dict[str, Any]:
-    text = path.read_text(encoding="utf-8", errors="replace")
+def _build_doc(path: Path, source_dir: Path, root: Path, *, max_chars: int) -> dict[str, Any]:
     rel = _rel_to_source(path, source_dir)
+    doc_id = _doc_id(rel)
+    digest = _sha256_file(path)
+    text, native, converted, err = _ensure_markdown(root, path, doc_id)
+    if err:
+        return {
+            "id": doc_id,
+            "path": rel,
+            "abs": str(path.resolve()),
+            "sha256": digest,
+            "native": native,
+            "converted": converted,
+            "status": "error",
+            "spine": {"claim": "", "outline": [], "skip": []},
+            "cursor": 0,
+            "units": [],
+            "captured": [],
+            "error": err,
+        }
     units = chunk_markdown(text, max_chars=max_chars)
     return {
-        "id": _doc_id(rel),
+        "id": doc_id,
         "path": rel,
         "abs": str(path.resolve()),
-        "sha256": _sha256(text),
+        "sha256": digest,
+        "native": native,
+        "converted": converted,
         "status": "reading" if units else "done",
         "spine": {"claim": "", "outline": _outline(text), "skip": []},
         "cursor": 0,
@@ -253,15 +352,22 @@ def _build_doc(path: Path, source_dir: Path, *, max_chars: int) -> dict[str, Any
     }
 
 
-def _refresh_doc(doc: dict[str, Any], *, max_chars: int) -> dict[str, Any]:
+def _refresh_doc(doc: dict[str, Any], root: Path, *, max_chars: int) -> dict[str, Any]:
     path = Path(doc["abs"])
     if not path.is_file():
         doc["status"] = "error"
         doc["error"] = "source missing"
         return doc
-    text = path.read_text(encoding="utf-8", errors="replace")
-    digest = _sha256(text)
-    if digest == doc.get("sha256") and doc.get("units"):
+    digest = _sha256_file(path)
+    if digest == doc.get("sha256") and (doc.get("units") or doc.get("status") == "error"):
+        return doc
+    text, native, converted, err = _ensure_markdown(root, path, doc["id"])
+    doc["sha256"] = digest
+    doc["native"] = native
+    doc["converted"] = converted
+    if err:
+        doc["status"] = "error"
+        doc["error"] = err
         return doc
     new_units = chunk_markdown(text, max_chars=max_chars)
     old = {u["id"]: u for u in doc.get("units", [])}
@@ -270,9 +376,8 @@ def _refresh_doc(doc: dict[str, Any], *, max_chars: int) -> dict[str, Any]:
         if prev and prev.get("hash") == u["hash"] and prev.get("status") in ("done", "skipped"):
             u["status"] = prev["status"]
             u["n_candidates"] = prev.get("n_candidates", 0)
-    doc["sha256"] = digest
     doc["units"] = new_units
-    doc["spine"]["outline"] = _outline(text)
+    doc.setdefault("spine", {})["outline"] = _outline(text)
     doc["cursor"] = next((i for i, u in enumerate(new_units) if u["status"] == "pending"), len(new_units))
     doc["status"] = "done" if doc["cursor"] >= len(new_units) else "reading"
     doc["error"] = None
@@ -290,7 +395,7 @@ def start(
     root: Path,
     source_dir: Path,
     *,
-    glob: str = "**/*.md",
+    glob: str = DEFAULT_GLOB,
     exclude: tuple[str, ...] = (),
     max_chars: int = DEFAULT_MAX_CHARS,
     source: Optional[str] = None,
@@ -304,12 +409,18 @@ def start(
         files = _iter_sources(source_dir, glob, exclude, root)
         docs = []
         for path in files:
-            doc = _build_doc(path, source_dir, max_chars=max_chars)
-            existing = _load_doc(root, doc["id"])
-            if existing and existing.get("sha256") == doc["sha256"]:
+            rel = _rel_to_source(path, source_dir)
+            doc_id = _doc_id(rel)
+            existing = _load_doc(root, doc_id)
+            digest = _sha256_file(path)
+            if existing and existing.get("sha256") == digest:
                 doc = existing
             elif existing:
-                doc = _refresh_doc({**existing, "abs": doc["abs"], "path": doc["path"]}, max_chars=max_chars)
+                existing["abs"] = str(path.resolve())
+                existing["path"] = rel
+                doc = _refresh_doc(existing, root, max_chars=max_chars)
+            else:
+                doc = _build_doc(path, source_dir, root, max_chars=max_chars)
             _save_doc(root, doc)
             docs.append({"id": doc["id"], "path": doc["path"], "units": len(doc["units"]), "status": doc["status"]})
         job = {
@@ -339,8 +450,12 @@ def next_unit(root: Path, *, index: Any = None, limit: int = 5) -> dict[str, Any
             doc = _load_doc(root, doc_id)
             if not doc:
                 continue
-            doc = _refresh_doc(doc, max_chars=max_chars)
+            if doc.get("status") == "error":
+                continue
+            doc = _refresh_doc(doc, root, max_chars=max_chars)
             _save_doc(root, doc)
+            if doc.get("status") == "error":
+                continue
             idx = _pending_index(doc)
             if idx is None:
                 if doc.get("status") != "done":
@@ -348,7 +463,7 @@ def next_unit(root: Path, *, index: Any = None, limit: int = 5) -> dict[str, Any
                     _save_doc(root, doc)
                 continue
             unit = doc["units"][idx]
-            text = _window_text(_source_text(doc), unit["id"], max_chars)
+            text = _window_text(_study_text(root, doc), unit["id"], max_chars)
             topic = unit.get("heading") or Path(doc["path"]).stem
             hits = []
             try:
@@ -380,13 +495,6 @@ def next_unit(root: Path, *, index: Any = None, limit: int = 5) -> dict[str, Any
             _append_event(root, "next", doc=doc_id, unit=unit["id"])
             return payload
     return {"ok": True, "done": True}
-
-
-def _source_text(doc: dict[str, Any]) -> str:
-    path = Path(doc.get("abs") or "")
-    if not path.is_file():
-        return ""
-    return path.read_text(encoding="utf-8", errors="replace")
 
 
 def set_spine(root: Path, doc_id: str, *, claim: str = "", skip: Optional[list[str]] = None) -> dict[str, Any]:

@@ -310,8 +310,8 @@ def build_parser() -> argparse.ArgumentParser:
     ing_sub = ing.add_subparsers(dest="ingest_cmd", required=True)
 
     p = ing_sub.add_parser("start", help="Inventory a source tree into per-doc state.")
-    p.add_argument("--from", dest="source_dir", required=True, help="Directory of .md sources.")
-    p.add_argument("--glob", default="**/*.md")
+    p.add_argument("--from", dest="source_dir", required=True, help="Directory of sources (.md or convertible).")
+    p.add_argument("--glob", default="**/*")
     p.add_argument("--exclude", action="append", default=[], help="Skip relative paths containing this string.")
     p.add_argument("--max-chars", type=int, default=12000)
     p.add_argument("--source", default=None, help="Host/agent attribution.")
