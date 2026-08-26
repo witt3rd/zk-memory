@@ -8,6 +8,7 @@ mirroring the rg tests' skip-on-missing-tool pattern.
 
 from __future__ import annotations
 
+import json
 import sys
 
 import pytest
@@ -72,10 +73,10 @@ def test_vector_provider_embeds_query_and_corpus(root):
     embedder = _StubEmbedder()
     vp = VectorProvider(embedder)
     vp.search(root, "apple", limit=2)
-    # call 1 = the query (1 text), call 2 = the corpus build (3 bodies)
+    # corpus build first (3 bodies), then the query
     assert len(embedder.calls) == 2
-    assert len(embedder.calls[0]) == 1
-    assert len(embedder.calls[1]) == 3
+    assert len(embedder.calls[0]) == 3
+    assert len(embedder.calls[1]) == 1
 
 
 def test_vector_provider_caches_index_across_queries(root):
@@ -94,8 +95,8 @@ def test_vector_provider_rebuilds_when_corpus_changes(root):
     vp.search(root, "q1", limit=2)
     (root / "new.md").write_text("# new\n\nbrand new note about everything\n")
     vp.search(root, "q2", limit=2)
-    # corpus signature changed -> re-embed all 4 notes
-    assert any(len(c) == 4 for c in embedder.calls)
+    # corpus changed -> re-embed only the new note (plus the query)
+    assert any(len(c) == 1 and "brand new" in c[0] for c in embedder.calls)
 
 
 def test_vector_provider_missing_corpus_returns_empty():
@@ -112,3 +113,55 @@ def test_vector_provider_embed_failure_returns_empty(root, monkeypatch):
             raise RuntimeError("embed failed")
 
     assert VectorProvider(_Boom()).search(root, "q") == []
+
+
+def test_vector_index_pins_model_and_dims(root):
+    from zk_memory.indexing import EmbedderMismatch
+    from zk_memory.sidecar import vector_meta_path
+
+    class _Named(_StubEmbedder):
+        def __init__(self, model, dims=4):
+            super().__init__(dims=dims)
+            self.model = model
+
+    VectorProvider(_Named("qwen/qwen3-embedding-4b")).search(root, "apple", limit=1)
+    meta = json.loads(vector_meta_path(root).read_text())
+    assert meta["model"] == "qwen/qwen3-embedding-4b"
+    assert meta["dims"] == 4
+
+    with pytest.raises(EmbedderMismatch, match="qwen/qwen3-embedding-4b"):
+        VectorProvider(_Named("other-model")).search(root, "apple", limit=1)
+
+    hits = VectorProvider(_Named("other-model")).search(root, "apple", limit=1, rebuild_index=True)
+    assert hits
+    meta = json.loads(vector_meta_path(root).read_text())
+    assert meta["model"] == "other-model"
+
+
+def test_vector_index_persists_across_instances(root):
+    embedder = _StubEmbedder()
+    VectorProvider(embedder).search(root, "apple", limit=1)
+    corpus_calls = [c for c in embedder.calls if len(c) > 1]
+    assert len(corpus_calls) == 1
+
+    other = _StubEmbedder()
+    VectorProvider(other).search(root, "apple", limit=1)
+    assert all(len(c) == 1 for c in other.calls)
+
+
+def test_vector_index_dims_mismatch_raises(root):
+    from zk_memory.indexing import EmbedderMismatch
+
+    class _Wide(_StubEmbedder):
+        model = "same-model"
+
+        def embed(self, texts):
+            self.calls.append(texts)
+            return [[1.0, 2.0, 3.0, 4.0, 5.0] for _ in texts]
+
+    class _Narrow(_StubEmbedder):
+        model = "same-model"
+
+    VectorProvider(_Narrow()).search(root, "q", limit=1)
+    with pytest.raises(EmbedderMismatch, match="dims"):
+        VectorProvider(_Wide()).search(root, "q", limit=1)

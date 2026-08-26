@@ -48,7 +48,9 @@ from zk_memory.ingest import (
 )
 from zk_memory.indexing import (
     AutoProvider,
+    EmbedderMismatch,
     EmbeddingProvider,
+    HybridProvider,
     IndexProvider,
     LanceDBProvider,
     RgProvider,
@@ -82,7 +84,9 @@ __all__ = [
     "ingest_status",
     # index-provider abstraction
     "AutoProvider",
+    "EmbedderMismatch",
     "EmbeddingProvider",
+    "HybridProvider",
     "IndexProvider",
     "LanceDBProvider",
     "RgProvider",
@@ -91,4 +95,4 @@ __all__ = [
     "register_backend",
 ]
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"

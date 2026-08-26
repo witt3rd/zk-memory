@@ -47,6 +47,17 @@ def _make_llm(args):
     return CliLLM(**cfg)
 
 
+def _make_index(args):
+    """Vector+lexical hybrid when an embedder is configured; else None."""
+    from zk_memory.cli.llm import CliEmbedder, resolve_embed_args
+    cfg = resolve_embed_args(args)
+    if cfg is None:
+        return None
+    from zk_memory.indexing import HybridProvider, VectorProvider, get_provider
+    backend = getattr(args, "backend", None) or os.environ.get("ZK_MEMORY_BACKEND") or "auto"
+    return HybridProvider(VectorProvider(CliEmbedder(**cfg)), get_provider(backend))
+
+
 def _make_memory(args):
     """Build a Memory (root-bound) with an optional LLM + index backend."""
     from zk_memory import Memory
@@ -58,11 +69,26 @@ def _make_memory(args):
         from zk_memory.cli.llm import CliLLM
         llm = CliLLM(**cfg)
     backend = getattr(args, "backend", None) or os.environ.get("ZK_MEMORY_BACKEND")
-    return Memory(root=_resolve_root(args), llm=llm, backend=backend or "auto")
+    index = _make_index(args)
+    return Memory(root=_resolve_root(args), llm=llm, backend=backend or "auto", index=index)
 
 
 def _cmd_search(args) -> int:
-    hits = search(args.query, _resolve_root(args), limit=args.limit, backend=args.backend)
+    from zk_memory.indexing import EmbedderMismatch
+    index = _make_index(args)
+    rebuild = bool(getattr(args, "rebuild_index", False))
+    try:
+        hits = search(
+            args.query,
+            _resolve_root(args),
+            limit=args.limit,
+            backend=args.backend,
+            index=index,
+            rebuild_index=rebuild,
+        )
+    except EmbedderMismatch as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     if not hits:
         print(f"no notes found for {args.query!r}")
         return 1
@@ -228,6 +254,12 @@ def _add_llm_args(parser, *, require=False) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="zk-memory", description="Zettelkasten memory operations.")
     parser.add_argument("--root", help="Corpus directory (or set ZK_MEMORY_ROOT).")
+    parser.add_argument("--embed-model", default=None,
+                        help="Embedding model id (or ZK_MEMORY_EMBED_MODEL). Pins the FAISS index.")
+    parser.add_argument("--embed-base", default=None,
+                        help="Embeddings endpoint base URL (or ZK_MEMORY_EMBED_BASE / OPENROUTER_BASE).")
+    parser.add_argument("--embed-key", default=None,
+                        help="Embeddings API key (or ZK_MEMORY_EMBED_KEY / OPENROUTER_API_KEY).")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("search", help="Full-text search the corpus.")
@@ -236,6 +268,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--backend", default=None,
                    help="Recall engine: auto|rg|fts (or a registered name). "
                         "Defaults to $ZK_MEMORY_BACKEND, else auto.")
+    p.add_argument("--rebuild-index", action="store_true",
+                   help="Replace the pinned FAISS index (required to change embedder/dims).")
     p.set_defaults(func=_cmd_search)
 
     p = sub.add_parser("read", help="Read one note by uuid / slug / path.")
@@ -377,7 +411,7 @@ def _cmd_ingest_start(args) -> int:
 
 
 def _cmd_ingest_next(args) -> int:
-    result = next_unit(_resolve_root(args), limit=args.limit)
+    result = next_unit(_resolve_root(args), limit=args.limit, index=_make_index(args))
     if args.json:
         print(_json.dumps(result, indent=2))
         return 0 if result.get("ok") else 1

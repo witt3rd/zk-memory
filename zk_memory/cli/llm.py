@@ -111,3 +111,65 @@ class CliLLM:
         except Exception:
             logger.exception("zk-memory: LLM call failed")
             return None
+
+
+def resolve_embed_args(args) -> Optional[dict[str, str]]:
+    """Resolve embeddings endpoint from CLI args, else env.
+
+    Returns ``{"base_url", "api_key", "model"}`` or None. Defaults the
+    base to OpenRouter when a key is present but no base was set.
+    """
+    model = getattr(args, "embed_model", None) or os.environ.get("ZK_MEMORY_EMBED_MODEL")
+    key = getattr(args, "embed_key", None) or os.environ.get("ZK_MEMORY_EMBED_KEY") or \
+        os.environ.get("OPENROUTER_API_KEY")
+    base = getattr(args, "embed_base", None) or os.environ.get("ZK_MEMORY_EMBED_BASE") or \
+        os.environ.get("OPENROUTER_BASE")
+    if model and key and not base:
+        base = "https://openrouter.ai/api/v1"
+    if not base or not key or not model:
+        return None
+    return {"base_url": base.rstrip("/"), "api_key": key, "model": model}
+
+
+class CliEmbedder:
+    """OpenAI-compatible ``/embeddings`` adapter. Lazy httpx import."""
+
+    name = "cli"
+
+    def __init__(self, base_url: str, api_key: str, model: str, *, timeout: float = 120.0) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.model = model
+        self.timeout = timeout
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        try:
+            import httpx
+        except ImportError:
+            logger.error("zk-memory: embeddings need httpx — install `zk-memory[cli-llm]`")
+            return []
+        url = f"{self.base_url}/embeddings" if self.base_url.endswith("/v1") else f"{self.base_url}/v1/embeddings"
+        try:
+            resp = httpx.post(
+                url,
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json={"model": self.model, "input": texts},
+                timeout=self.timeout,
+            )
+            if resp.status_code != 200:
+                logger.error("zk-memory: embeddings HTTP %s: %s", resp.status_code, resp.text[:200])
+                return []
+            data = resp.json().get("data") or []
+            by_index = {int(d.get("index", i)): d.get("embedding") for i, d in enumerate(data)}
+            out = []
+            for i in range(len(texts)):
+                vec = by_index.get(i)
+                if not vec:
+                    return []
+                out.append(list(vec))
+            return out
+        except Exception:
+            logger.exception("zk-memory: embeddings call failed")
+            return []

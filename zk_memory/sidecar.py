@@ -12,6 +12,7 @@ Footprint:
       .zk/               # the planted sidecar (library state)
         lock             # merge flock
         index/           # LanceDB FTS (derived, rebuildable)
+          vector/        # FAISS + embedder pin (model, dims — must not mix)
         trace.jsonl       # diagnostic trace
         ingest/          # agent-study job (per-doc cursors; never authors prose)
           converted/     # markitdown cache (derived .md; rebuildable)
@@ -71,3 +72,19 @@ def ingest_lock_path(root: Path) -> Path:
 
 def ingest_converted_dir(root: Path) -> Path:
     return ingest_dir(root) / "converted"
+
+
+def vector_dir(root: Path) -> Path:
+    return index_dir(root) / "vector"
+
+
+def vector_meta_path(root: Path) -> Path:
+    return vector_dir(root) / "meta.json"
+
+
+def vector_index_path(root: Path) -> Path:
+    return vector_dir(root) / "index.faiss"
+
+
+def vector_rows_path(root: Path) -> Path:
+    return vector_dir(root) / "rows.json"
