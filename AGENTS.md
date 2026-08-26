@@ -357,7 +357,7 @@ order so later sections see notes this document just wrote.
   `zk-memory <command>` counterpart, and every knob (root, backend, LLM
   endpoint, split cap, kinds, source) is a CLI argument or env var — not a
   code change. LLM-backed commands take `--llm-model/--llm-base/--llm-key`
-  (or `ZK_MEMORY_LLM_*` / `OMNIROUTE_*` env). Embeddings take
+  (or `ZK_MEMORY_LLM_*` / `OPENROUTER_*` env). Embeddings take
   `--embed-model/--embed-base/--embed-key` (or `ZK_MEMORY_EMBED_*` /
   `OPENROUTER_API_KEY`). The library itself stays provider-free; the CLI's
   `cli/llm.py` is the one place an HTTP client is imported (lazily, via the

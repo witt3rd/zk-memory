@@ -3,7 +3,7 @@
 The library never imports a provider SDK; the CLI is the one consumer that
 needs to build a ``StructuredLLM`` so the judgment functions (retain,
 tend-writes, split, integrate) are reachable from the command line. This
-adapter talks to any OpenAI-compatible ``/v1/chat/completions`` (OmniRoute
+adapter talks to any OpenAI-compatible ``/v1/chat/completions`` (OpenRouter,
 gateway, OpenRouter, local) using the same forced-tool-call shape as the
 Hermes adapter — reusing ``zk_memory.judge.TOOL_DESCRIPTIONS`` + schema.
 
@@ -31,10 +31,12 @@ def resolve_chat_args(args) -> Optional[dict[str, str]]:
     model may also be supplied as a bare positional ``--llm``.
     """
     base = getattr(args, "llm_base", None) or os.environ.get("ZK_MEMORY_LLM_BASE") or \
-        os.environ.get("OMNIROUTE_BASE")
+        os.environ.get("OPENROUTER_BASE")
     key = getattr(args, "llm_key", None) or os.environ.get("ZK_MEMORY_LLM_KEY") or \
-        os.environ.get("OMNIROUTE_API_KEY")
+        os.environ.get("OPENROUTER_API_KEY")
     model = getattr(args, "llm_model", None) or os.environ.get("ZK_MEMORY_LLM_MODEL")
+    if model and key and not base:
+        base = "https://openrouter.ai/api/v1"
     if not base or not key or not model:
         return None
     return {"base_url": base.rstrip("/"), "api_key": key, "model": model}

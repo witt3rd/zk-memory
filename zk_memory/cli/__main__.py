@@ -6,7 +6,7 @@ Enough to use the library without Hermes. ``--root`` is required (or set
 list) work with no LLM. The judgment commands (retain, tend-writes, split,
 integrate) need an ``StructuredLLM``, built from an OpenAI-compatible chat
 endpoint via ``--llm-model/--llm-base/--llm-key`` (or ``ZK_MEMORY_LLM_*`` /
-``OMNIROUTE_*`` env).
+``OPENROUTER_*`` env).
 
 House rule: every function and its configuration is reachable through CLI
 arguments — no functionality is library-only.
@@ -42,7 +42,7 @@ def _make_llm(args):
     if cfg is None:
         sys.exit(
             "error: this command needs an LLM — pass --llm-model/--llm-base/--llm-key "
-            "(or set ZK_MEMORY_LLM_MODEL/BASE/KEY / OMNIROUTE_BASE/API_KEY)"
+            "(or set ZK_MEMORY_LLM_MODEL/BASE/KEY / OPENROUTER_BASE/API_KEY)"
         )
     return CliLLM(**cfg)
 
@@ -247,8 +247,8 @@ def _add_llm_args(parser, *, require=False) -> None:
     """Add shared LLM endpoint args. When ``require`` is set the command
     needs an LLM (its handler exits if none resolves)."""
     parser.add_argument("--llm-model", default=None, help="Chat model id for LLM-backed commands.")
-    parser.add_argument("--llm-base", default=None, help="Chat endpoint base URL (or OMNIROUTE_BASE).")
-    parser.add_argument("--llm-key", default=None, help="Chat API key (or OMNIROUTE_API_KEY).")
+    parser.add_argument("--llm-base", default=None, help="Chat endpoint base URL (or OPENROUTER_BASE).")
+    parser.add_argument("--llm-key", default=None, help="Chat API key (or OPENROUTER_API_KEY).")
 
 
 def build_parser() -> argparse.ArgumentParser:
