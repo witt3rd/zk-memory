@@ -17,7 +17,9 @@ Built-ins:
     ImportError. The default.
   - ``VectorProvider``  — FAISS vector similarity over an injected
     ``EmbeddingProvider`` (the ``zk-memory[faiss]`` extra). Needs an
-    embedder, so it is injected (never a backend string).
+    embedder, so it is injected (never a backend string). The index is
+    pinned on disk under ``.zk/index/vector/`` (model + dims); a different
+    embedder is refused unless ``rebuild_index=True``.
   - ``HybridProvider``  — vector + lexical fusion: interleaves both halves'
     hits vector-first, dedup by note identity. Injected, like vector.
 
@@ -27,12 +29,15 @@ Third parties can plug in their own engine two ways: pass an
 service), or ``register_backend(name, provider)`` so it is selectable by a
 ``backend="name"`` string / env var like the built-ins.
 
-Recall never hard-fails: a missing tool or an unavailable backend degrades
-to [] or to rg, never raises.
+Recall never hard-fails *except* ``EmbedderMismatch``: mixing embedders or
+dimensions on a pinned FAISS index is refused (a silent mix would be a
+corrupt index). A missing tool or unavailable backend still degrades to []
+or to rg.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -71,11 +76,23 @@ class EmbeddingProvider(Protocol):
     vector per input text. ``embed`` must not raise on a transient failure;
     return a best-effort list (callers treat a short/failed result as a
     recall miss).
+
+    ``name`` is the adapter. ``model`` (optional) is the pin identity
+    written to ``.zk/index/vector/meta.json`` — e.g.
+    ``qwen/qwen3-embedding-4b``. Dimensions are taken from the vectors.
     """
 
     name: str
 
     def embed(self, texts: list[str]) -> list[list[float]]: ...
+
+
+class EmbedderMismatch(ValueError):
+    """On-disk FAISS index was built with a different model or dimensions."""
+
+
+def _embedder_model(embedder: Any) -> str:
+    return str(getattr(embedder, "model", None) or getattr(embedder, "name", None) or "unknown")
 
 
 # ---------------------------------------------------------------------------
@@ -189,10 +206,13 @@ class VectorProvider:
     extra (``zk-memory[faiss]``); a missing faiss or embedder degrades to []
     (never hard-fails).
 
-    The index is rebuilt lazily and cached against a corpus signature
-    (path + mtime + size per note), so a changed corpus re-embeds only the
-    changed files on the next search. ``score`` is the metric distance
-    (lower is better for L2); ``_rank`` carries the search position.
+    The index is pinned under ``<root>/.zk/index/vector/``: ``meta.json``
+    records ``model`` + ``dims`` (and the corpus signature), ``index.faiss``
+    holds the vectors. A later search with a different model or dimension
+    raises ``EmbedderMismatch`` unless ``rebuild_index=True`` (replace the
+    pin). Unchanged notes are not re-embedded.
+
+    ``score`` is L2 distance (lower is better); ``_rank`` is search position.
     """
 
     name = "vector"
@@ -203,6 +223,7 @@ class VectorProvider:
         self._sig: Any = None
         self._rows: list[dict[str, Any]] = []
         self._index: Any = None
+        self._dims: int | None = None
 
     def search(
         self,
@@ -221,12 +242,17 @@ class VectorProvider:
             return []
         if not root.is_dir():
             return []
-        qv = self._embed([query])
-        if not qv:
-            return []
         self._ensure_index(root, np, rebuild=rebuild_index)
         if self._index is None:
             return []
+        qv = self._embed([query])
+        if not qv:
+            return []
+        if self._dims is not None and len(qv[0]) != self._dims:
+            raise EmbedderMismatch(
+                f"query embedding dims={len(qv[0])} != index dims={self._dims} "
+                f"(model={_embedder_model(self.embedder)!r})"
+            )
         query_vec = np.asarray(qv[0], dtype="float32").reshape(1, -1)
         distances, indices = self._index.search(query_vec, limit)
         out: list[dict[str, Any]] = []
@@ -239,42 +265,186 @@ class VectorProvider:
             out.append(note)
         return out
 
-    # -- internals ------------------------------------------------------
-
     def _embed(self, texts: list[str]) -> list[list[float]]:
-        """Best-effort embed; returns [] on any failure (recall miss)."""
         try:
             return self.embedder.embed(texts)
         except Exception:
             return []
 
     def _corpus_signature(self, root: Path) -> tuple:
-        """(path, mtime, size) per note — cheaply detects corpus changes."""
         sig = []
         for f in sorted(root.glob("*.md")):
             st = f.stat()
-            sig.append((f.name, st.st_mtime, st.st_size))
+            sig.append((f.name, int(st.st_mtime_ns), int(st.st_size)))
         return tuple(sig)
 
     def _ensure_index(self, root: Path, np: Any, *, rebuild: bool) -> None:
+        from zk_memory.sidecar import vector_dir, vector_index_path, vector_meta_path, vector_rows_path
+
         sig = self._corpus_signature(root)
+        model = _embedder_model(self.embedder)
+        meta = _read_vector_meta(root)
+        if meta and not rebuild:
+            if meta.get("model") != model:
+                raise EmbedderMismatch(
+                    f"vector index pinned to model={meta.get('model')!r} dims={meta.get('dims')}; "
+                    f"embedder is {model!r}. Pass rebuild_index=True to replace."
+                )
         if not rebuild and sig == self._sig and self._index is not None:
             return
+        if not rebuild and meta and meta.get("model") == model:
+            loaded = _load_vector_store(root, np, sig)
+            if loaded is not None:
+                rows, index, dims = loaded
+                if meta.get("dims") not in (None, dims):
+                    raise EmbedderMismatch(
+                        f"vector index pinned to dims={meta.get('dims')}; on-disk index is {dims}."
+                    )
+                self._rows, self._index, self._sig, self._dims = rows, index, sig, dims
+                return
+
         from zk_memory.corpus import list_notes
         notes = list_notes(root)
         if not notes:
+            self._rows, self._index, self._sig, self._dims = [], None, sig, None
+            return
+
+        vecs: list[list[float] | None] = [None] * len(notes)
+        reuse = None if rebuild else _reuse_vectors(root, notes, np)
+        to_embed: list[int] = []
+        for i, note in enumerate(notes):
+            if reuse is not None and note["path"] in reuse:
+                vecs[i] = reuse[note["path"]]
+            else:
+                to_embed.append(i)
+        if to_embed:
+            fresh = self._embed([notes[i]["body"] for i in to_embed])
+            if len(fresh) != len(to_embed):
+                self._rows, self._index, self._sig = [], None, sig
+                return
+            for i, vec in zip(to_embed, fresh):
+                vecs[i] = vec
+        if any(v is None for v in vecs):
             self._rows, self._index, self._sig = [], None, sig
             return
-        vecs = self._embed([n["body"] for n in notes])
-        if len(vecs) != len(notes):
-            # partial/failed embed — can't index cleanly
-            self._rows, self._index, self._sig = [], None, sig
-            return
-        import faiss
         emb = np.asarray(vecs, dtype="float32")
-        index = faiss.IndexFlatL2(emb.shape[1])
+        dims = int(emb.shape[1])
+        if meta and not rebuild and meta.get("dims") not in (None, dims):
+            raise EmbedderMismatch(
+                f"vector index pinned to model={meta.get('model')!r} dims={meta.get('dims')}; "
+                f"embedder produced dims={dims}."
+            )
+        import faiss
+        index = faiss.IndexFlatL2(dims)
         index.add(emb)
-        self._rows, self._index, self._sig = notes, index, sig
+        self._rows, self._index, self._sig, self._dims = notes, index, sig, dims
+        _write_vector_store(root, notes, index, model=model, dims=dims, metric=self.metric, sig=sig)
+
+
+def _read_vector_meta(root: Path) -> dict[str, Any] | None:
+    from zk_memory.sidecar import vector_meta_path
+    path = vector_meta_path(root)
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _load_vector_store(root: Path, np: Any, sig: tuple) -> tuple[list[dict[str, Any]], Any, int] | None:
+    from zk_memory.sidecar import vector_index_path, vector_rows_path
+    meta = _read_vector_meta(root)
+    idx_path = vector_index_path(root)
+    rows_path = vector_rows_path(root)
+    if not meta or not idx_path.is_file() or not rows_path.is_file():
+        return None
+    files = meta.get("files") or []
+    if tuple(tuple(x) for x in files) != sig:
+        return None
+    try:
+        import faiss
+        index = faiss.read_index(str(idx_path))
+        rows = json.loads(rows_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(rows, list) or len(rows) != index.ntotal:
+        return None
+    from zk_memory.corpus import list_notes
+    full = {n["path"]: n for n in list_notes(root)}
+    rows = [dict(full.get(r.get("path"), r)) for r in rows]
+    return rows, index, int(meta.get("dims") or index.d)
+
+
+def _reuse_vectors(root: Path, notes: list[dict[str, Any]], np: Any) -> dict[str, list[float]] | None:
+    from zk_memory.sidecar import vector_index_path, vector_rows_path
+    idx_path = vector_index_path(root)
+    rows_path = vector_rows_path(root)
+    if not idx_path.is_file() or not rows_path.is_file():
+        return None
+    try:
+        import faiss
+        index = faiss.read_index(str(idx_path))
+        old_rows = json.loads(rows_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    by_name: dict[str, tuple[int, float, int]] = {}
+    for i, row in enumerate(old_rows):
+        name = row.get("path") or row.get("slug")
+        if name:
+            by_name[str(name)] = (i, int(row.get("mtime") or 0), int(row.get("size") or 0))
+    out: dict[str, list[float]] = {}
+    for note in notes:
+        key = note.get("path") or ""
+        prev = by_name.get(key)
+        if not prev:
+            continue
+        i, mtime, size = prev
+        path = root / key
+        if not path.is_file():
+            continue
+        st = path.stat()
+        if int(st.st_mtime_ns) != mtime or int(st.st_size) != size:
+            continue
+        try:
+            vec = index.reconstruct(i)
+        except Exception:
+            continue
+        out[key] = np.asarray(vec, dtype="float32").tolist()
+    return out or None
+
+
+def _write_vector_store(
+    root: Path,
+    notes: list[dict[str, Any]],
+    index: Any,
+    *,
+    model: str,
+    dims: int,
+    metric: str,
+    sig: tuple,
+) -> None:
+    from zk_memory.sidecar import vector_dir, vector_index_path, vector_meta_path, vector_rows_path
+    import faiss
+    dest = vector_dir(root)
+    dest.mkdir(parents=True, exist_ok=True)
+    faiss.write_index(index, str(vector_index_path(root)))
+    rows = []
+    for name, mtime, size in sig:
+        note = next((n for n in notes if n.get("path") == name), None) or {}
+        path = root / name
+        st = path.stat() if path.is_file() else None
+        rows.append({
+            "path": name,
+            "uuid": note.get("uuid"),
+            "title": note.get("title"),
+            "slug": note.get("slug"),
+            "mtime": (int(st.st_mtime_ns) if st else mtime),
+            "size": (int(st.st_size) if st else size),
+        })
+    vector_rows_path(root).write_text(json.dumps(rows), encoding="utf-8")
+    meta = {"model": model, "dims": dims, "metric": metric, "files": [list(x) for x in sig]}
+    vector_meta_path(root).write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
 
 class HybridProvider:
@@ -317,6 +487,8 @@ class HybridProvider:
                 return []
             try:
                 hits = provider.search(root, query, limit=limit, rebuild_index=rebuild_index)
+            except EmbedderMismatch:
+                raise
             except Exception:
                 return []
             out = []

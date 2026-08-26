@@ -73,6 +73,17 @@ def test_both_empty_returns_empty(root):
     assert HybridProvider(_Stub("vector"), _Stub("lex")).search(root, "q") == []
 
 
+def test_embedder_mismatch_is_not_swallowed(root):
+    from zk_memory.indexing import EmbedderMismatch
+
+    class _Boom(_Stub):
+        def search(self, *a, **k):
+            raise EmbedderMismatch("pinned to other-model")
+
+    with pytest.raises(EmbedderMismatch, match="other-model"):
+        HybridProvider(_Boom("vector"), _Stub("lex", [_hit("l1")])).search(root, "q")
+
+
 def test_limit_truncates_after_fusion(root):
     v = _Stub("vector", [_hit(f"v{i}") for i in range(4)])
     l = _Stub("lexical", [_hit(f"l{i}") for i in range(4)])

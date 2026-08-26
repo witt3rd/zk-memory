@@ -99,7 +99,7 @@ zk_memory/
   split.py        # the de-merge spine: decide_split_fragments + split_note (Z12)
   judge.py        # StructuredLLM protocol + distill/merge/split prompts & schemas
   probe.py        # trace(event, root, **fields) -> <root>/.zk/trace.jsonl
-  sidecar.py      # the .zk/ sidecar paths (lock, index/, trace.jsonl, ingest/) — single source of truth
+  sidecar.py      # the .zk/ sidecar paths (lock, index/, index/vector/, trace.jsonl, ingest/) — single source of truth
   ingest.py       # agent-driven source study: start/next/accept/skip/status (never authors prose)
   cli/            # thin CLI: search / read / write / merge / tend / list / retain / integrate / split / tend-writes / split-candidates / ingest
   cli/llm.py      # CLI StructuredLLM over an OpenAI-compatible chat endpoint (optional httpx)
@@ -270,8 +270,9 @@ order so later sections see notes this document just wrote.
   citations. `darnlink` is the old name; do not call it.
 - **State footprint — one `.zk/` sidecar inside the corpus.** Everything the
   library plants (beside the notes) lives under `<root>/.zk/`, never beside
-  it in the parent: the merge lock (`.zk/lock`), the LanceDB FTS index
-  (`.zk/index/`), the diagnostic trace (`.zk/trace.jsonl`), and ingest
+  it in the parent:   the merge lock (`.zk/lock`), the LanceDB FTS index
+  (`.zk/index/`), the FAISS pin (`.zk/index/vector/` — model + dims, must
+  not mix embedders), the diagnostic trace (`.zk/trace.jsonl`), and ingest
   job state (`.zk/ingest/`). Retired notes
   go to `<root>/.archive/` (reversible, never deleted). So "adopt = point at
   the corpus dir" is self-contained — nothing leaks into the parent
@@ -304,10 +305,14 @@ order so later sections see notes this document just wrote.
   (`zk-memory[faiss]`) is a FAISS `IndexProvider` that needs an injected
   `EmbeddingProvider` (the vector counterpart to `StructuredLLM` — the library
   never imports a provider SDK). It's injected as `Memory(index=VectorProvider(embedder))`,
-  never a `backend=` name, because the embedder is caller-supplied. The index is
-  built lazily and cached against a corpus signature (path+mtime+size), so it
-  re-embeds only changed files. A missing faiss or embedder degrades to []
-  (never hard-fails).
+  never a `backend=` name, because the embedder is caller-supplied. The index
+  is pinned under `<root>/.zk/index/vector/` (`meta.json` records `model` +
+  `dims`, `index.faiss` holds the vectors). Unchanged notes are not re-embedded.
+  A later search with a different model or dimension raises `EmbedderMismatch`
+  unless `rebuild_index=True` (replace the pin). A missing faiss or embedder
+  degrades to [] (never hard-fails). CLI: `--embed-model/--embed-base/--embed-key`
+  (or `ZK_MEMORY_EMBED_*` / `OPENROUTER_API_KEY`); when set, search and ingest
+  `next` use hybrid (vector + lexical).
 - **Tests.** `pytest` in the repo root. Judge tests use `StructuredLLM`
   stubs — never fake OpenAI clients. To force search down the `rg` fallback,
   install a fake `zk_memory.fts` whose `run_fts` raises `ImportError`, or
@@ -352,9 +357,11 @@ order so later sections see notes this document just wrote.
   `zk-memory <command>` counterpart, and every knob (root, backend, LLM
   endpoint, split cap, kinds, source) is a CLI argument or env var — not a
   code change. LLM-backed commands take `--llm-model/--llm-base/--llm-key`
-  (or `ZK_MEMORY_LLM_*` / `OMNIROUTE_*` env). The library itself stays
-  provider-free; the CLI's `cli/llm.py` is the one place an HTTP client is
-  imported (lazily, via the `cli-llm` extra).
+  (or `ZK_MEMORY_LLM_*` / `OPENROUTER_*` env). Embeddings take
+  `--embed-model/--embed-base/--embed-key` (or `ZK_MEMORY_EMBED_*` /
+  `OPENROUTER_API_KEY`). The library itself stays provider-free; the CLI's
+  `cli/llm.py` is the one place an HTTP client is imported (lazily, via the
+  `cli-llm` extra).
 
 ## Relationship to zk-memory-eval
 

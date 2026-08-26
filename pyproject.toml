@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "zk-memory"
-version = "0.8.0"
+version = "0.9.0"
 description = "Host-agnostic zettelkasten memory library — atomic notes, LLM-judged retain, full-text recall."
 readme = "README.md"
 license = { text = "MIT" }
@@ -19,8 +19,9 @@ lancedb = ["lancedb>=0.15", "pyarrow>=14"]
 # Vector similarity recall. Optional: the VectorProvider degrades to [] when
 # faiss isn't installed (the embedder is always caller-supplied, like the LLM).
 faiss = ["faiss-cpu>=1.15"]
-# LLM-backed CLI commands (retain / tend-writes / split / integrate). The
-# library itself never imports httpx; only the CLI's chat adapter needs it.
+# LLM-backed CLI commands and OpenAI-compatible embeddings (retain /
+# tend-writes / split / integrate / FAISS pin). The library itself never
+# imports httpx; only the CLI adapters need it.
 cli-llm = ["httpx>=0.27"]
 # Convert PDF/DOCX/HTML/… to markdown before ingest study. Optional:
 # native .md still works; other types error with a clear install hint.
