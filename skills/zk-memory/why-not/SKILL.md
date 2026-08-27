@@ -1,9 +1,6 @@
 ---
 name: why-not
 description: The discipline, basis, and operations for maintaining the root WHY-NOT.md in the zk-memory repo — the comparison of zk-memory (the library, NOT the hermes-zk-memory wrapper) against other agentic-memory systems. Use when adding or updating a "why not X" entry, when a new memory system is proposed, when a competitor materially changes, or when asked why we don't use some other tool (mem0, LangMem/Letta, LlamaIndex, Khoj, Chroma, prospecta, QMD, Obsidian, etc.). Triggers: why-not, why not X, compare to mem0/LangMem/Khoj/QMD, should we use X, what about X.
-metadata:
-  home: /home/dt/src/witt3rd/zk-memory
-  scope: repo
 ---
 
 # why-not — maintaining WHY-NOT.md
@@ -47,8 +44,6 @@ the reasoning isn't re-derived from scratch every time someone asks.
 - **The maintenance rule lives in AGENTS.md** so future agents keep the file honest: "Why not X? See
   WHY-NOT.md — add a line when a system is proposed, update when one changes."
 - **Linking:** AGENTS.md links to WHY-NOT.md; WHY-NOT.md links back to PRINCIPLES.md (the anchor).
-- **Registering:** this skill should be reachable as `~/.agents/skills/zk-memory` (see the repo's
-  `skills/caretaker` skill for fleet-ops registration of the repo's skills).
 
 ## References
 
