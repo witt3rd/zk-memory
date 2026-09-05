@@ -344,10 +344,8 @@ order so later sections see notes this document just wrote.
   **Clean end-state (contract):** no stale worktrees, no leftover local
   branches beyond `main`, mainline at origin tip, primary clone clean. End
   every session by restoring it — or recording the deliberate deviation.
-- **Handoff channel.** This repo is dotagent-inhabited (`scripts/agent`), so
-  handoffs go through the event log: `scripts/agent handoff <subject>` and
-  orient via `scripts/agent state`. Never maintain a `.agent/HANDOFF.md` —
-  that convention is retired; the ledger replaces it.
+- **Custody.** AGENTS.md + `skills/` are the custody mechanism. No `.agent/`
+  folder, no inhabit, no formal handoff.
 - **AGENTS.md is the single source of truth.** `README.md` is a symlink to
   this file for GitHub; there is no separate human doc to keep in sync.
 - **Reversible-first.** Prefer changes that are easy to revert; never leave
